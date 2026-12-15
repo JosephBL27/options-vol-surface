@@ -1,8 +1,12 @@
 import numpy as np
+from scipy.integrate import trapezoid
 
 from volsurface import black76
+from volsurface.american import early_exercise_premium_put
+from volsurface.density import density, prob_above
 from volsurface.forward import parity_forward
 from volsurface.rates import tbill_to_continuous
+from volsurface.svi import svi_w
 
 
 def test_parity_forward_recovers_the_forward_under_noise():
@@ -25,3 +29,31 @@ def test_tbill_conversion():
     # a 4% discount yield is a little above 4% continuously compounded
     r = tbill_to_continuous(4.0)
     assert 0.0405 < r < 0.0410
+
+
+def test_density_integrates_to_one_and_prices_the_forward():
+    params = np.array([0.012, 0.09, -0.6, 0.02, 0.15])
+    F, T = 100.0, 0.25
+    K = np.linspace(20, 260, 20001)
+    q = density(F, K, params)
+    assert abs(trapezoid(q, K) - 1) < 2e-3
+    assert abs(trapezoid(K * q, K) - F) < 0.2
+    # P(S_T > K) is the upper tail of the same density
+    for k0 in (85.0, 100.0, 115.0):
+        tail = trapezoid(q[K >= k0], K[K >= k0])
+        assert abs(prob_above(F, k0, params) - tail) < 2e-3
+
+
+def test_skew_lowers_upside_odds_versus_flat_vol():
+    params = np.array([0.012, 0.09, -0.6, 0.0, 0.15])
+    F, K = 100.0, 120.0
+    w0 = svi_w(params, np.log(K / F))
+    d2_flat = -np.log(K / F) / np.sqrt(w0) - 0.5 * np.sqrt(w0)
+    from scipy.special import ndtr
+    assert prob_above(F, K, params) < ndtr(d2_flat)
+
+
+def test_early_exercise_premium_is_zero_without_rates_and_positive_deep_itm():
+    assert early_exercise_premium_put(100, 100, 0.5, 0.3, 0.0, 0.0)[0] < 1e-10
+    prem = early_exercise_premium_put(100, 140, 0.5, 0.3, 0.05, 0.05)[0]
+    assert prem > 0.1
